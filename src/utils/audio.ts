@@ -7,6 +7,7 @@ import { SoundEffect } from '../types';
 
 class SoundSynthesizer {
   private ctx: AudioContext | null = null;
+  private noiseBuffer: AudioBuffer | null = null;
   private hasInitializedListeners = false;
 
   constructor() {
@@ -36,7 +37,15 @@ class SoundSynthesizer {
     if (!this.ctx) {
       const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
       if (AudioCtx) {
-        this.ctx = new AudioCtx();
+        this.ctx = new AudioCtx({ latencyHint: 'interactive' });
+      }
+    }
+    if (this.ctx && !this.noiseBuffer) {
+      const bufferSize = Math.floor(this.ctx.sampleRate * 0.04);
+      this.noiseBuffer = this.ctx.createBuffer(1, bufferSize, this.ctx.sampleRate);
+      const noiseData = this.noiseBuffer.getChannelData(0);
+      for (let i = 0; i < bufferSize; i++) {
+        noiseData[i] = Math.random() * 2 - 1;
       }
     }
     if (this.ctx && this.ctx.state === 'suspended') {
@@ -56,9 +65,6 @@ class SoundSynthesizer {
     try {
       this.initContext();
       if (!this.ctx) return;
-      if (this.ctx.state === 'suspended') {
-        this.ctx.resume().catch(() => {});
-      }
 
       const now = this.ctx.currentTime;
       const masterGain = this.ctx.createGain();
@@ -86,32 +92,27 @@ class SoundSynthesizer {
         clickOsc.start(now);
         clickOsc.stop(now + 0.03);
 
-        // Keycap & plate bottom-out noise
-        const bufferSize = Math.floor(this.ctx.sampleRate * 0.02);
-        const noiseBuffer = this.ctx.createBuffer(1, bufferSize, this.ctx.sampleRate);
-        const noiseData = noiseBuffer.getChannelData(0);
-        for (let i = 0; i < bufferSize; i++) {
-          noiseData[i] = Math.random() * 2 - 1;
+        // Keycap & plate bottom-out noise using cached buffer
+        if (this.noiseBuffer) {
+          const noiseSrc = this.ctx.createBufferSource();
+          noiseSrc.buffer = this.noiseBuffer;
+
+          const noiseFilter = this.ctx.createBiquadFilter();
+          noiseFilter.type = 'bandpass';
+          noiseFilter.frequency.setValueAtTime(2600 * (1 + jitter), now);
+          noiseFilter.Q.setValueAtTime(2.0, now);
+
+          const noiseGain = this.ctx.createGain();
+          noiseGain.gain.setValueAtTime(0.45, now);
+          noiseGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.022);
+
+          noiseSrc.connect(noiseFilter);
+          noiseFilter.connect(noiseGain);
+          noiseGain.connect(masterGain);
+
+          noiseSrc.start(now);
+          noiseSrc.stop(now + 0.024);
         }
-
-        const noiseSrc = this.ctx.createBufferSource();
-        noiseSrc.buffer = noiseBuffer;
-
-        const noiseFilter = this.ctx.createBiquadFilter();
-        noiseFilter.type = 'bandpass';
-        noiseFilter.frequency.setValueAtTime(2600 * (1 + jitter), now);
-        noiseFilter.Q.setValueAtTime(2.0, now);
-
-        const noiseGain = this.ctx.createGain();
-        noiseGain.gain.setValueAtTime(0.45, now);
-        noiseGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.022);
-
-        noiseSrc.connect(noiseFilter);
-        noiseFilter.connect(noiseGain);
-        noiseGain.connect(masterGain);
-
-        noiseSrc.start(now);
-        noiseSrc.stop(now + 0.024);
 
       } else if (profile === 'thock') {
         // Deep Lubed Custom Mechanical Switch (Warm deep "thock")
@@ -130,30 +131,25 @@ class SoundSynthesizer {
         thockOsc.start(now);
         thockOsc.stop(now + 0.055);
 
-        // Low-frequency wooden keycap resonance
-        const bufferSize = Math.floor(this.ctx.sampleRate * 0.025);
-        const noiseBuffer = this.ctx.createBuffer(1, bufferSize, this.ctx.sampleRate);
-        const noiseData = noiseBuffer.getChannelData(0);
-        for (let i = 0; i < bufferSize; i++) {
-          noiseData[i] = Math.random() * 2 - 1;
+        // Low-frequency wooden keycap resonance using cached buffer
+        if (this.noiseBuffer) {
+          const noiseSrc = this.ctx.createBufferSource();
+          noiseSrc.buffer = this.noiseBuffer;
+          const lowPass = this.ctx.createBiquadFilter();
+          lowPass.type = 'lowpass';
+          lowPass.frequency.setValueAtTime(650, now);
+
+          const noiseGain = this.ctx.createGain();
+          noiseGain.gain.setValueAtTime(0.4, now);
+          noiseGain.gain.exponentialRampToValueAtTime(0.001, now + 0.03);
+
+          noiseSrc.connect(lowPass);
+          lowPass.connect(noiseGain);
+          noiseGain.connect(masterGain);
+
+          noiseSrc.start(now);
+          noiseSrc.stop(now + 0.03);
         }
-
-        const noiseSrc = this.ctx.createBufferSource();
-        noiseSrc.buffer = noiseBuffer;
-        const lowPass = this.ctx.createBiquadFilter();
-        lowPass.type = 'lowpass';
-        lowPass.frequency.setValueAtTime(650, now);
-
-        const noiseGain = this.ctx.createGain();
-        noiseGain.gain.setValueAtTime(0.4, now);
-        noiseGain.gain.exponentialRampToValueAtTime(0.001, now + 0.03);
-
-        noiseSrc.connect(lowPass);
-        lowPass.connect(noiseGain);
-        noiseGain.connect(masterGain);
-
-        noiseSrc.start(now);
-        noiseSrc.stop(now + 0.03);
 
       } else if (profile === 'clicky') {
         // Crisp Blue Switch clicky snap

@@ -27,6 +27,94 @@ import {
   MousePointerClick
 } from 'lucide-react';
 
+interface WordToken {
+  wordIndex: number;
+  startIndex: number;
+  endIndex: number;
+  letters: { char: string; index: number }[];
+  hasSpace: boolean;
+  spaceIndex: number;
+}
+
+interface WordItemProps {
+  wordObj: WordToken;
+  isCurrentWord: boolean;
+  wordTyped: string;
+  caretIndexInWord: number;
+  highlightErrors: boolean;
+  caretStyle: string;
+  caretClasses: string;
+  activeWordRef: React.RefObject<HTMLSpanElement | null>;
+}
+
+const WordItem = React.memo<WordItemProps>(({
+  wordObj,
+  isCurrentWord,
+  wordTyped,
+  caretIndexInWord,
+  highlightErrors,
+  caretStyle,
+  caretClasses,
+  activeWordRef
+}) => {
+  const spaceOffset = wordObj.letters.length;
+  const isSpaceCurrent = caretIndexInWord === spaceOffset;
+
+  return (
+    <span
+      ref={isCurrentWord ? activeWordRef : null}
+      data-word-idx={wordObj.wordIndex}
+      className={`inline-flex items-center whitespace-nowrap mr-[0.38em] my-[0.1em] ${
+        isCurrentWord ? 'opacity-100' : 'opacity-50'
+      }`}
+    >
+      {wordObj.letters.map((letter, charIdx) => {
+        const isTyped = charIdx < wordTyped.length;
+        const isCurrent = caretIndexInWord === charIdx;
+        const isCorrect = isTyped && wordTyped[charIdx] === letter.char;
+        const isIncorrect = isTyped && !isCorrect;
+
+        return (
+          <span
+            key={letter.index}
+            className={`relative inline-block ${
+              isCorrect
+                ? 'text-zinc-100 font-medium'
+                : isIncorrect
+                  ? highlightErrors
+                    ? 'text-rose-400 bg-rose-500/15 rounded-xs font-medium'
+                    : 'text-rose-400 font-medium'
+                  : isCurrent && caretStyle === 'block'
+                    ? 'text-zinc-950 font-bold relative z-10'
+                    : 'text-zinc-500'
+            }`}
+          >
+            {isCurrent && (
+              <span className={`absolute ${caretClasses}`} />
+            )}
+            {letter.char}
+          </span>
+        );
+      })}
+
+      {wordObj.hasSpace && (
+        <span className="relative inline-block w-[0.25em]">
+          {isSpaceCurrent && (
+            <span
+              className={`absolute ${
+                caretStyle === 'block'
+                  ? 'inset-0 w-[0.55em] -left-[1px] bg-accent/85 rounded-xs animate-caret-pulse z-0 pointer-events-none shadow-[0_0_10px_rgba(var(--accent-rgb),0.5)]'
+                  : caretClasses
+              }`}
+            />
+          )}
+          &nbsp;
+        </span>
+      )}
+    </span>
+  );
+});
+
 export const PracticeView: React.FC = () => {
   const { 
     settings, 
@@ -79,17 +167,21 @@ export const PracticeView: React.FC = () => {
   const missedKeysRef = useRef<Record<string, number>>({});
   const historyRef = useRef<KeystrokeSample[]>([]);
   const timerIntervalRef = useRef<number | null>(null);
+  const lastKeyTimerRef = useRef<number | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const textContainerRef = useRef<HTMLDivElement | null>(null);
   const wordsWrapperRef = useRef<HTMLDivElement | null>(null);
-  const activeCharRef = useRef<HTMLSpanElement | null>(null);
   const activeWordRef = useRef<HTMLSpanElement | null>(null);
 
-  // Synchronized refs for uninterrupted interval sampling
+  // Synchronized refs for zero-latency keystroke handling and interval sampling
   const typedTextRef = useRef<string>('');
   typedTextRef.current = typedText;
   const targetTextRef = useRef<string>('');
   targetTextRef.current = targetText;
+  const isTestActiveRef = useRef<boolean>(false);
+  isTestActiveRef.current = isTestActive;
+  const isTestFinishedRef = useRef<boolean>(false);
+  isTestFinishedRef.current = isTestFinished;
   const finishTestRef = useRef<() => void>(() => {});
 
   // Shortcuts handling (Tab then Enter)
@@ -135,7 +227,14 @@ export const PracticeView: React.FC = () => {
       clearInterval(timerIntervalRef.current);
       timerIntervalRef.current = null;
     }
+    if (lastKeyTimerRef.current) {
+      clearTimeout(lastKeyTimerRef.current);
+      lastKeyTimerRef.current = null;
+    }
 
+    typedTextRef.current = '';
+    isTestActiveRef.current = false;
+    isTestFinishedRef.current = false;
     setTypedText('');
     setIsTestActive(false);
     setContextTestActive(false);
@@ -480,21 +579,31 @@ export const PracticeView: React.FC = () => {
 
   // Process single character from physical or mobile software keyboard
   const processTypedChar = useCallback((typedChar: string) => {
-    if (isTestFinished) return;
+    if (isTestFinishedRef.current) return;
     const now = Date.now();
     keystrokeTimestamps.current.push(now);
 
     // Start timer on first genuine keystroke
-    if (!isTestActive) {
+    if (!isTestActiveRef.current) {
+      isTestActiveRef.current = true;
       setIsTestActive(true);
       setContextTestActive(true);
       setStartTime(now);
     }
 
-    setLastKeyPressed(typedChar);
-    setTimeout(() => setLastKeyPressed(null), 120);
+    if (settings.showVirtualKeyboard) {
+      setLastKeyPressed(typedChar);
+      if (lastKeyTimerRef.current) {
+        clearTimeout(lastKeyTimerRef.current);
+      }
+      lastKeyTimerRef.current = window.setTimeout(() => {
+        setLastKeyPressed(null);
+        lastKeyTimerRef.current = null;
+      }, 110);
+    }
 
-    const nextIndex = typedTextRef.current.length;
+    const currentTyped = typedTextRef.current;
+    const nextIndex = currentTyped.length;
     const expectedChar = targetTextRef.current[nextIndex];
 
     if (typedChar === expectedChar) {
@@ -506,22 +615,31 @@ export const PracticeView: React.FC = () => {
       missedKeysRef.current[expectedKey] = (missedKeysRef.current[expectedKey] || 0) + 1;
     }
 
-    const nextTyped = typedTextRef.current + typedChar;
+    const nextTyped = currentTyped + typedChar;
+    typedTextRef.current = nextTyped;
     setTypedText(nextTyped);
 
     // Check completion
     if (nextTyped.length >= targetTextRef.current.length) {
+      isTestFinishedRef.current = true;
       finishTestRef.current();
     }
-  }, [isTestFinished, isTestActive, setContextTestActive, playKeySound, playErrorSound]);
+  }, [settings.showVirtualKeyboard, setContextTestActive, playKeySound, playErrorSound]);
 
   const handleBackspace = useCallback(() => {
-    if (isTestFinished) return;
+    if (isTestFinishedRef.current) return;
     if (typedTextRef.current.length > 0) {
-      setTypedText(prev => prev.slice(0, -1));
+      const nextTyped = typedTextRef.current.slice(0, -1);
+      typedTextRef.current = nextTyped;
+      setTypedText(nextTyped);
       playKeySound();
     }
-  }, [isTestFinished, playKeySound]);
+  }, [playKeySound]);
+
+  const handleVirtualKeyPress = useCallback((char: string) => {
+    focusInput();
+    processTypedChar(char);
+  }, [focusInput, processTypedChar]);
 
   // Handle mobile software keyboard backspace events
   const handleBeforeInput = (e: React.FormEvent<HTMLInputElement>) => {
@@ -562,19 +680,23 @@ export const PracticeView: React.FC = () => {
   }, [settings.caretStyle]);
 
   // Words tokenization for clean line wrapping and Monkeytype-style line-by-line scrolling
-  const wordsList = useMemo(() => {
+  const wordsList = useMemo<WordToken[]>(() => {
     const rawWords = targetText.split(' ');
     let globalIndex = 0;
     return rawWords.map((w, wIdx) => {
+      const startIndex = globalIndex;
       const letters = w.split('').map((char, charIdx) => ({
         char,
-        index: globalIndex + charIdx
+        index: startIndex + charIdx
       }));
       const hasSpace = wIdx < rawWords.length - 1;
-      const spaceIndex = globalIndex + w.length;
+      const spaceIndex = startIndex + w.length;
+      const endIndex = hasSpace ? spaceIndex : Math.max(startIndex, spaceIndex - 1);
       globalIndex += w.length + (hasSpace ? 1 : 0);
       return {
         wordIndex: wIdx,
+        startIndex,
+        endIndex,
         letters,
         hasSpace,
         spaceIndex
@@ -586,33 +708,29 @@ export const PracticeView: React.FC = () => {
   const currentWordIndex = useMemo(() => {
     const len = typedText.length;
     for (let i = 0; i < wordsList.length; i++) {
-      const w = wordsList[i];
-      const lastIndex = w.hasSpace
-        ? w.spaceIndex
-        : (w.letters[w.letters.length - 1]?.index ?? w.spaceIndex);
-      if (len <= lastIndex) {
+      if (len <= wordsList[i].endIndex) {
         return i;
       }
     }
     return Math.max(0, wordsList.length - 1);
   }, [typedText.length, wordsList]);
 
-  // Smoothly scroll lines up as user progresses to new lines
+  // Smoothly scroll lines up when user moves to a new word on a lower line
   useEffect(() => {
     if (!activeWordRef.current || !wordsWrapperRef.current) return;
     const wordEl = activeWordRef.current;
     const wrapperEl = wordsWrapperRef.current;
-    
+
     const wordTop = wordEl.offsetTop - wrapperEl.offsetTop;
     const activeHeight = wordEl.offsetHeight || lineHeightPx;
-    
+
     // If user is past line 1, scroll up so active line stays in view with context above & preview below
     if (wordTop > activeHeight * 0.8) {
       setScrollOffset(Math.max(0, wordTop - activeHeight));
     } else {
       setScrollOffset(0);
     }
-  }, [currentWordIndex, typedText.length, lineHeightPx]);
+  }, [currentWordIndex, targetText, lineHeightPx]);
 
   // Handle window resize to keep scroll offset accurately aligned
   useEffect(() => {
@@ -1084,64 +1202,28 @@ export const PracticeView: React.FC = () => {
                 >
                   {wordsList.map((wordObj) => {
                     const isCurrentWord = wordObj.wordIndex === currentWordIndex;
+                    const typedLen = typedText.length;
+                    const wordTyped =
+                      typedLen <= wordObj.startIndex
+                        ? ''
+                        : typedText.slice(wordObj.startIndex, wordObj.endIndex + 1);
+                    const caretIndexInWord =
+                      isCurrentWord && typedLen >= wordObj.startIndex && typedLen <= wordObj.endIndex
+                        ? typedLen - wordObj.startIndex
+                        : -1;
 
                     return (
-                      <span
+                      <WordItem
                         key={wordObj.wordIndex}
-                        ref={isCurrentWord ? activeWordRef : null}
-                        data-word-idx={wordObj.wordIndex}
-                        className={`inline-flex items-center whitespace-nowrap mr-[0.38em] my-[0.1em] transition-opacity duration-150 ${
-                          isCurrentWord ? 'opacity-100' : 'opacity-50'
-                        }`}
-                      >
-                        {wordObj.letters.map((letter) => {
-                          const isTyped = letter.index < typedText.length;
-                          const isCurrent = letter.index === typedText.length;
-                          const isCorrect = isTyped && typedText[letter.index] === letter.char;
-                          const isIncorrect = isTyped && !isCorrect;
-
-                          return (
-                            <span
-                              key={letter.index}
-                              ref={isCurrent ? activeCharRef : null}
-                              className={`relative inline-block transition-colors duration-75 ${
-                                isCorrect
-                                  ? 'text-zinc-100 font-medium'
-                                  : isIncorrect
-                                    ? settings.highlightErrors
-                                      ? 'text-rose-400 bg-rose-500/15 rounded-xs font-medium'
-                                      : 'text-rose-400 font-medium'
-                                    : isCurrent && settings.caretStyle === 'block'
-                                      ? 'text-zinc-950 font-bold relative z-10'
-                                      : 'text-zinc-500'
-                              }`}
-                            >
-                              {/* Render active caret before current untyped character */}
-                              {isCurrent && (
-                                <span className={`absolute ${caretClasses}`} />
-                              )}
-
-                              {letter.char}
-                            </span>
-                          );
-                        })}
-
-                        {/* Trailing space after word */}
-                        {wordObj.hasSpace && (() => {
-                          const isSpaceCurrent = wordObj.spaceIndex === typedText.length;
-                          return (
-                            <span
-                              ref={isSpaceCurrent ? activeCharRef : null}
-                              className="relative inline-block w-[0.25em]"
-                            >
-                              {isSpaceCurrent && (
-                                <span className={`absolute ${settings.caretStyle === 'block' ? 'inset-0 w-[0.55em] -left-[1px] bg-accent/85 rounded-xs animate-caret-pulse z-0 pointer-events-none shadow-[0_0_10px_rgba(var(--accent-rgb),0.5)]' : caretClasses}`} />
-                              )}
-                              &nbsp;
-                            </span>
-                          );
-                        })()}
-                      </span>
+                        wordObj={wordObj}
+                        isCurrentWord={isCurrentWord}
+                        wordTyped={wordTyped}
+                        caretIndexInWord={caretIndexInWord}
+                        highlightErrors={settings.highlightErrors}
+                        caretStyle={settings.caretStyle}
+                        caretClasses={caretClasses}
+                        activeWordRef={activeWordRef}
+                      />
                     );
                   })}
 
@@ -1192,10 +1274,7 @@ export const PracticeView: React.FC = () => {
                     expectedKey={currentExpectedChar}
                     activeKeyPressed={lastKeyPressed}
                     compact={isSmallDisplay}
-                    onKeyPress={(char) => {
-                      focusInput();
-                      processTypedChar(char);
-                    }}
+                    onKeyPress={handleVirtualKeyPress}
                   />
                 </div>
               </div>

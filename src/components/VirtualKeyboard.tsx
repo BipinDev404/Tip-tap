@@ -492,7 +492,7 @@ interface VirtualKeyboardProps {
   onKeyPress?: (key: string) => void;
 }
 
-export const VirtualKeyboard: React.FC<VirtualKeyboardProps> = ({
+export const VirtualKeyboard: React.FC<VirtualKeyboardProps> = React.memo(({
   expectedKey = '',
   activeKeyPressed = null,
   highlightFingers = true,
@@ -771,7 +771,7 @@ export const VirtualKeyboard: React.FC<VirtualKeyboardProps> = ({
                         relative min-w-0 flex flex-col items-center justify-center
                         ${compact ? 'h-7 sm:h-9 md:h-10' : 'h-8 sm:h-10 md:h-11'}
                         rounded-md sm:rounded-xl font-medium
-                        transition-all duration-75 select-none
+                        select-none
                         ${k.flexClass}
                         ${onKeyPress && k.id.length === 1 ? 'cursor-pointer active:scale-95' : 'cursor-default'}
                         ${
@@ -1064,8 +1064,6 @@ export const VirtualKeyboard: React.FC<VirtualKeyboardProps> = ({
                 return (
                   <g
                     key={vf.visualId}
-                    className="transition-all duration-150 ease-out"
-                    filter={isActive ? 'url(#activeFingerGlow)' : undefined}
                   >
                     {/* Active Target Key Spotlight & Crosshair Ring under Fingertip */}
                     {isActive && (
@@ -1230,4 +1228,4 @@ export const VirtualKeyboard: React.FC<VirtualKeyboardProps> = ({
       </div>
     </div>
   );
-};
+});

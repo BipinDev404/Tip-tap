@@ -42,10 +42,25 @@ export const LessonModal: React.FC<LessonModalProps> = ({
   }>({ wpm: 0, accuracy: 0, stars: 0 });
 
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const typedTextRef = useRef<string>('');
+  typedTextRef.current = typedText;
+  const startTimeRef = useRef<number | null>(null);
+  startTimeRef.current = startTime;
+  const isCompletedRef = useRef<boolean>(false);
+  isCompletedRef.current = isCompleted;
+  const lastKeyTimerRef = useRef<number | null>(null);
+
   const targetText = lesson.text;
 
   // Reset lesson
   const resetLesson = useCallback(() => {
+    if (lastKeyTimerRef.current) {
+      clearTimeout(lastKeyTimerRef.current);
+      lastKeyTimerRef.current = null;
+    }
+    typedTextRef.current = '';
+    startTimeRef.current = null;
+    isCompletedRef.current = false;
     setTypedText('');
     setStartTime(null);
     setIsCompleted(false);
@@ -60,85 +75,20 @@ export const LessonModal: React.FC<LessonModalProps> = ({
     resetLesson();
   }, [lesson, resetLesson]);
 
-  // Handle physical keystrokes
-  const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
-    if (e.key === 'Escape') {
-      onClose();
-      return;
+  const triggerKeyHighlight = useCallback((key: string) => {
+    setLastKeyPressed(key);
+    if (lastKeyTimerRef.current) {
+      clearTimeout(lastKeyTimerRef.current);
     }
+    lastKeyTimerRef.current = window.setTimeout(() => {
+      setLastKeyPressed(null);
+      lastKeyTimerRef.current = null;
+    }, 110);
+  }, []);
 
-    if (isCompleted) {
-      if (e.key === 'Enter') {
-        e.preventDefault();
-        if (passedCriteria && onNextLesson) {
-          onNextLesson();
-        } else {
-          resetLesson();
-        }
-      }
-      return;
-    }
-
-    // Ignore standalone modifier keys
-    if (['Shift', 'Control', 'Alt', 'Meta', 'CapsLock'].includes(e.key)) {
-      setLastKeyPressed(e.key);
-      return;
-    }
-
-    setLastKeyPressed(e.key);
-
-    // Start timer on first keystroke
-    if (!startTime) {
-      setStartTime(Date.now());
-    }
-
-    // Handle Backspace
-    if (e.key === 'Backspace') {
-      e.preventDefault();
-      handleBackspace();
-      return;
-    }
-
-    // Normal single character
-    if (e.key.length === 1) {
-      e.preventDefault();
-      processChar(e.key);
-    }
-  };
-
-  const handleBackspace = () => {
-    if (isCompleted) return;
-    if (typedText.length > 0) {
-      setTypedText(prev => prev.slice(0, -1));
-      playKeySound();
-    }
-  };
-
-  const processChar = (typedChar: string) => {
-    if (isCompleted) return;
-    if (!startTime) {
-      setStartTime(Date.now());
-    }
-    const nextIndex = typedText.length;
-    const expectedChar = targetText[nextIndex];
-
-    if (typedChar === expectedChar) {
-      playKeySound();
-    } else {
-      playErrorSound();
-    }
-
-    const nextTyped = typedText + typedChar;
-    setTypedText(nextTyped);
-
-    // Check if finished
-    if (nextTyped.length >= targetText.length) {
-      finishLesson(nextTyped);
-    }
-  };
-
-  const finishLesson = (finalTyped: string) => {
-    const elapsedMinutes = Math.max(0.01, (Date.now() - (startTime || Date.now())) / 60000);
+  const finishLesson = useCallback((finalTyped: string) => {
+    const started = startTimeRef.current || Date.now();
+    const elapsedMinutes = Math.max(0.01, (Date.now() - started) / 60000);
     const wordCount = targetText.length / 5;
     const calcWpm = Math.round(wordCount / elapsedMinutes);
 
@@ -157,6 +107,7 @@ export const LessonModal: React.FC<LessonModalProps> = ({
       earnedStars = 2;
     }
 
+    isCompletedRef.current = true;
     setPassedCriteria(passed);
     setCompletionStats({ wpm: calcWpm, accuracy: calcAccuracy, stars: earnedStars });
     setIsCompleted(true);
@@ -165,7 +116,91 @@ export const LessonModal: React.FC<LessonModalProps> = ({
       playCompleteSound();
       updateLessonProgress(lesson.id, calcWpm, calcAccuracy, earnedStars);
     }
+  }, [targetText, lesson.minAccuracy, lesson.minWpm, lesson.id, playCompleteSound, updateLessonProgress]);
+
+  const handleBackspace = useCallback(() => {
+    if (isCompletedRef.current) return;
+    if (typedTextRef.current.length > 0) {
+      const nextTyped = typedTextRef.current.slice(0, -1);
+      typedTextRef.current = nextTyped;
+      setTypedText(nextTyped);
+      playKeySound();
+    }
+  }, [playKeySound]);
+
+  const processChar = useCallback((typedChar: string) => {
+    if (isCompletedRef.current) return;
+    if (!startTimeRef.current) {
+      const now = Date.now();
+      startTimeRef.current = now;
+      setStartTime(now);
+    }
+    triggerKeyHighlight(typedChar);
+
+    const currentTyped = typedTextRef.current;
+    const nextIndex = currentTyped.length;
+    const expectedChar = targetText[nextIndex];
+
+    if (typedChar === expectedChar) {
+      playKeySound();
+    } else {
+      playErrorSound();
+    }
+
+    const nextTyped = currentTyped + typedChar;
+    typedTextRef.current = nextTyped;
+    setTypedText(nextTyped);
+
+    // Check if finished
+    if (nextTyped.length >= targetText.length) {
+      finishLesson(nextTyped);
+    }
+  }, [targetText, triggerKeyHighlight, playKeySound, playErrorSound, finishLesson]);
+
+  // Handle physical keystrokes
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'Escape') {
+      onClose();
+      return;
+    }
+
+    if (isCompletedRef.current) {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        if (passedCriteria && onNextLesson) {
+          onNextLesson();
+        } else {
+          resetLesson();
+        }
+      }
+      return;
+    }
+
+    // Ignore standalone modifier keys
+    if (['Shift', 'Control', 'Alt', 'Meta', 'CapsLock'].includes(e.key)) {
+      triggerKeyHighlight(e.key);
+      return;
+    }
+
+    // Handle Backspace
+    if (e.key === 'Backspace') {
+      e.preventDefault();
+      triggerKeyHighlight('Backspace');
+      handleBackspace();
+      return;
+    }
+
+    // Normal single character
+    if (e.key.length === 1) {
+      e.preventDefault();
+      processChar(e.key);
+    }
   };
+
+  const handleVirtualKeyPress = useCallback((char: string) => {
+    inputRef.current?.focus();
+    processChar(char);
+  }, [processChar]);
 
   const expectedChar = targetText[typedText.length] || '';
   const existingProg = lessonProgress[lesson.id];
@@ -346,10 +381,7 @@ export const LessonModal: React.FC<LessonModalProps> = ({
               activeKeyPressed={lastKeyPressed}
               highlightFingers={true}
               compact={true}
-              onKeyPress={(char) => {
-                inputRef.current?.focus();
-                processChar(char);
-              }}
+              onKeyPress={handleVirtualKeyPress}
             />
           </div>
         )}
